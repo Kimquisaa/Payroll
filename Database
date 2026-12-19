@@ -1,0 +1,366 @@
+
+package com.abccompany;
+
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public class Database {
+
+    private static final String URL =
+        "jdbc:sqlite:database/payroll.db";
+
+    public static Connection connect() throws SQLException {
+        return DriverManager.getConnection(URL);
+    }
+
+    public static void initialize() {
+
+        try {
+            java.nio.file.Files.createDirectories(
+                java.nio.file.Path.of("database")
+            );
+
+            try (Connection con = connect();
+                 Statement st = con.createStatement()) {
+
+                st.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS employees (
+                        employeeID INTEGER PRIMARY KEY,
+                        firstName TEXT NOT NULL,
+                        lastName TEXT NOT NULL,
+                        department TEXT NOT NULL,
+                        jobTitle TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        payType TEXT NOT NULL,
+                        email TEXT NOT NULL UNIQUE,
+                        basePay REAL NOT NULL,
+                        medical TEXT NOT NULL,
+                        dependents INTEGER NOT NULL,
+                        dateOfBirth TEXT NOT NULL,
+                        hireDate TEXT NOT NULL
+                    )
+                    """);
+
+                st.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS users (
+                        userID TEXT PRIMARY KEY,
+                        role TEXT NOT NULL,
+                        salt TEXT NOT NULL,
+                        passwordHash TEXT NOT NULL,
+                        employeeID INTEGER
+                    )
+                    """);
+
+                st.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS timeEntries (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        employeeID INTEGER NOT NULL,
+                        workDate TEXT NOT NULL,
+                        hours REAL NOT NULL,
+                        pto REAL NOT NULL,
+                        locked INTEGER DEFAULT 0,
+                        FOREIGN KEY(employeeID)
+                            REFERENCES employees(employeeID)
+                    )
+                    """);
+
+                st.executeUpdate("""
+                    CREATE TABLE IF NOT EXISTS payroll (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        employeeID INTEGER NOT NULL,
+                        periodStart TEXT NOT NULL,
+                        periodEnd TEXT NOT NULL,
+                        gross REAL NOT NULL,
+                        medical REAL NOT NULL,
+                        stipend REAL NOT NULL,
+                        stateTax REAL NOT NULL,
+                        federalTax REAL NOT NULL,
+                        socialSecurity REAL NOT NULL,
+                        medicare REAL NOT NULL,
+                        net REAL NOT NULL,
+                        FOREIGN KEY(employeeID)
+                            REFERENCES employees(employeeID)
+                    )
+                    """);
+            }
+
+            seedEmployees();
+            seedUsers();
+
+        } catch (Exception e) {
+            throw new RuntimeException(
+                "Database initialization failed", e
+            );
+        }
+    }
+
+    private static void seedEmployees() throws SQLException {
+
+        if (!getEmployees().isEmpty()) return;
+
+        String sql = """
+            INSERT INTO employees VALUES
+            (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+        String[][] people = {
+            {"1001","Ava","Johnson","HR","HR Assistant","Hourly","ava@abc.test","22.50","Single","0"},
+            {"1002","Noah","Smith","IT","Developer","Salary","noah@abc.test","72000","Family","2"},
+            {"1003","Mia","Brown","Accounting","Accountant","Salary","mia@abc.test","68000","Single","1"},
+            {"1004","Liam","Davis","Sales","Sales Associate","Hourly","liam@abc.test","20","Family","1"},
+            {"1005","Emma","Wilson","Operations","Coordinator","Hourly","emma@abc.test","21","Single","0"},
+            {"1006","Oliver","Martinez","IT","Support Specialist","Hourly","oliver@abc.test","24","Family","3"},
+            {"1007","Sophia","Anderson","Marketing","Manager","Salary","sophia@abc.test","65000","Single","0"},
+            {"1008","Elijah","Taylor","Operations","Supervisor","Salary","elijah@abc.test","59000","Family","2"},
+            {"1009","Isabella","Thomas","Sales","Sales Associate","Hourly","isabella@abc.test","19.50","Single","0"},
+            {"1010","James","Garcia","Accounting","Payroll Clerk","Hourly","james@abc.test","23","Family","1"},
+            {"1011","Amelia","Moore","HR","Recruiter","Salary","amelia@abc.test","61000","Single","0"},
+            {"1012","Lucas","Jackson","IT","QA Analyst","Hourly","lucas@abc.test","26","Family","2"}
+        };
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            for (String[] p : people) {
+
+                ps.setInt(1, Integer.parseInt(p[0]));
+                ps.setString(2, p[1]);
+                ps.setString(3, p[2]);
+                ps.setString(4, p[3]);
+                ps.setString(5, p[4]);
+                ps.setString(6, "Active");
+                ps.setString(7, p[5]);
+                ps.setString(8, p[6]);
+                ps.setDouble(9, Double.parseDouble(p[7]));
+                ps.setString(10, p[8]);
+                ps.setInt(11, Integer.parseInt(p[9]));
+                ps.setString(12, "1995-04-15");
+                ps.setString(13, "2024-01-08");
+
+                ps.addBatch();
+            }
+
+            ps.executeBatch();
+        }
+    }
+
+    private static void seedUsers() throws SQLException {
+
+        addUser("HR0001", "Admin",
+                "ChangeMe123!", null);
+
+        addUser("1001", "Employee",
+                "Employee123!", 1001);
+    }
+
+    public static void addUser(
+            String id, String role,
+            String password, Integer employeeID)
+            throws SQLException {
+
+        String salt = Security.generateSalt();
+
+        String hash =
+            Security.hashPassword(password, salt);
+
+        String sql = """
+            INSERT OR IGNORE INTO users
+            VALUES (?, ?, ?, ?, ?)
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, id);
+            ps.setString(2, role);
+            ps.setString(3, salt);
+            ps.setString(4, hash);
+
+            if (employeeID == null) {
+                ps.setNull(5, Types.INTEGER);
+            } else {
+                ps.setInt(5, employeeID);
+            }
+
+            ps.executeUpdate();
+        }
+    }
+
+    public static String[] authenticate(
+            String id, String password, String role) {
+
+        String sql =
+            "SELECT * FROM users WHERE userID = ?";
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setString(1, id);
+
+            ResultSet rs = ps.executeQuery();
+
+            if (rs.next()) {
+
+                boolean valid =
+                    rs.getString("role").equalsIgnoreCase(role)
+                    && Security.verifyPassword(
+                        password,
+                        rs.getString("salt"),
+                        rs.getString("passwordHash")
+                    );
+
+                if (valid) {
+                    int emp = rs.getInt("employeeID");
+
+                    return new String[]{
+                        rs.getString("role"),
+                        rs.wasNull() ? "" : String.valueOf(emp)
+                    };
+                }
+            }
+
+        } catch (SQLException e) {
+            e.printStackTrace();
+        }
+
+        return null;
+    }
+
+    public static List<Employee> getEmployees()
+            throws SQLException {
+
+        List<Employee> employees = new ArrayList<>();
+
+        String sql =
+            "SELECT * FROM employees ORDER BY employeeID";
+
+        try (Connection con = connect();
+             Statement st = con.createStatement();
+             ResultSet rs = st.executeQuery(sql)) {
+
+            while (rs.next()) {
+
+                employees.add(new Employee(
+                    rs.getInt("employeeID"),
+                    rs.getString("firstName"),
+                    rs.getString("lastName"),
+                    rs.getString("department"),
+                    rs.getString("jobTitle"),
+                    rs.getString("status"),
+                    rs.getString("payType"),
+                    rs.getString("email"),
+                    rs.getDouble("basePay"),
+                    rs.getString("medical"),
+                    rs.getInt("dependents")
+                ));
+            }
+        }
+
+        return employees;
+    }
+
+    public static Employee getEmployee(int id)
+            throws SQLException {
+
+        for (Employee e : getEmployees()) {
+            if (e.getEmployeeID() == id) return e;
+        }
+
+        return null;
+    }
+
+    public static void saveEmployee(Employee e)
+            throws SQLException {
+
+        String sql = """
+            INSERT INTO employees
+            (employeeID, firstName, lastName, department,
+             jobTitle, status, payType, email, basePay,
+             medical, dependents, dateOfBirth, hireDate)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    '1995-04-15', '2024-01-08')
+            ON CONFLICT(employeeID) DO UPDATE SET
+            firstName=excluded.firstName,
+            lastName=excluded.lastName,
+            department=excluded.department,
+            jobTitle=excluded.jobTitle,
+            status=excluded.status,
+            payType=excluded.payType,
+            email=excluded.email,
+            basePay=excluded.basePay,
+            medical=excluded.medical,
+            dependents=excluded.dependents
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, e.getEmployeeID());
+            ps.setString(2, e.getFirstName());
+            ps.setString(3, e.getLastName());
+            ps.setString(4, e.getDepartment());
+            ps.setString(5, e.getJobTitle());
+            ps.setString(6, e.getStatus());
+            ps.setString(7, e.getPayType());
+            ps.setString(8, e.getEmail());
+            ps.setDouble(9, e.getBasePay());
+            ps.setString(10, e.getMedical());
+            ps.setInt(11, e.getDependents());
+
+            ps.executeUpdate();
+        }
+    }
+
+    public static void deleteEmployee(int id)
+            throws SQLException {
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(
+                 "DELETE FROM employees WHERE employeeID=?")) {
+
+            ps.setInt(1, id);
+            ps.executeUpdate();
+        }
+    }
+
+    public static void addTimeEntry(
+            int employeeID, String date,
+            double hours, double pto) throws SQLException {
+
+        if (hours < 0 || hours > 24 ||
+            pto < 0 || pto > 24) {
+
+            throw new IllegalArgumentException(
+                "Hours must be between 0 and 24."
+            );
+        }
+
+        String sql = """
+            INSERT INTO timeEntries
+            (employeeID, workDate, hours, pto)
+            SELECT ?, ?, ?, ?
+            WHERE NOT EXISTS (
+                SELECT 1 FROM timeEntries
+                WHERE employeeID=? AND workDate=? AND locked=1
+            )
+            """;
+
+        try (Connection con = connect();
+             PreparedStatement ps = con.prepareStatement(sql)) {
+
+            ps.setInt(1, employeeID);
+            ps.setString(2, date);
+            ps.setDouble(3, hours);
+            ps.setDouble(4, pto);
+            ps.setInt(5, employeeID);
+            ps.setString(6, date);
+
+            if (ps.executeUpdate() == 0) {
+                throw new IllegalStateException(
+                    "This payroll date is locked."
+                );
+            }
+        }
+    }
+}
